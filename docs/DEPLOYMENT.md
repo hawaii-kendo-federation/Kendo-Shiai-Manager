@@ -237,6 +237,12 @@ exports.onExecutePostLogin = async (event, api) => {
 };
 ```
 
+**Sign-in methods (owner decision 2026-12-28):** Google, and email and password. Both need no app or
+Worker setting: switch the two connections on for the KSM application. Email and password also needs an
+email provider in Auth0 (Branding → Email Provider), because Auth0's built-in one is for testing only. It
+sends the confirm-your-email and reset-password messages; KSM itself sends no email. Someone who has not
+confirmed their email is told to open the link, and is signed in when they come back to KSM.
+
 KSM requires both signed claims, plus a subject, expiry, the configured issuer/audience and an
 RS256 signature from that issuer's cached JWKS. An ID token or unverified email cannot authorize
 writes. Auth0 authenticates identities; its roles/metadata and all client role labels are ignored.

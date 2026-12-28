@@ -12,6 +12,8 @@ const bridge = w.ksmAuthBridge;
 let sdk: Auth0Client | undefined;
 let snapshot = { ...bridge.state() };
 let message = '';
+// Signed in with a password account whose email is not confirmed yet: the server refuses its token.
+let unconfirmed = false;
 const listeners = new Set<() => void>();
 function publish() {
   snapshot = { ...bridge.state() };
@@ -30,10 +32,17 @@ async function authFetch(url: string, init: RequestInit = {}, timeoutMs = 8000) 
 }
 async function refresh(id = bridge.tournament()) {
   if (!sdk || (!bridge.state().email && !(await sdk.isAuthenticated()))) return;
-  const token = await sdk.getTokenSilently({ timeoutInSeconds: 10 });
+  // Only a new token says that the email was confirmed since the last one.
+  const token = await sdk.getTokenSilently({ timeoutInSeconds: 10, cacheMode: unconfirmed ? 'off' : 'on' });
   const headers = { authorization: `Bearer ${token}` };
   const me = await authFetch('/api/auth/me', { headers, cache: 'no-store' });
+  if (me.status === 401) {
+    const user = await sdk.getUser();
+    unconfirmed = user?.email_verified === false;
+    if (unconfirmed) throw new AccessDenied(`Confirm your email first: open the link we sent to ${user?.email || 'your address'}, then come back here. It can be in the spam folder.`);
+  }
   if (!me.ok) throw new (me.status === 401 || me.status === 403 ? AccessDenied : Error)('Sign-in could not be verified.');
+  unconfirmed = false;
   const account = await me.json() as { email: string; role: string };
   const access = id ? await authFetch(`/api/tournaments/${encodeURIComponent(id)}/access`, { headers, cache: 'no-store' }) : null;
   if (access && !access.ok) throw new (access.status === 401 || access.status === 403 ? AccessDenied : Error)('Tournament access could not be verified.');
@@ -194,6 +203,7 @@ async function initialize() {
     await bridge.library();
     bridge.refreshUi(); bridge.reconnect(); void bridge.checkDevice();
     setInterval(() => { if (bridge.state().email) void w.ksmRefreshAccount?.().then(() => bridge.refreshUi()); }, 30000);
+    document.addEventListener('visibilitychange', () => { if (unconfirmed && document.visibilityState === 'visible') void w.ksmRefreshAccount?.().then(async () => { if (!unconfirmed) { await bridge.library(); bridge.refreshUi(); } }); });
     window.addEventListener('online', () => { void w.ksmRefreshAccount?.().then(() => bridge.reconnect()); });
   } catch (error) {
     if (!sdk) {

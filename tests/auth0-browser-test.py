@@ -1,5 +1,6 @@
 """Real SPA SDK redirect/PKCE against a local OAuth/JWKS mock; real Worker checks all roles."""
 import json
+import os
 import subprocess
 import urllib.request
 from pathlib import Path
@@ -9,6 +10,7 @@ from ksm_server import local_worker
 from ksm_app import CLIENT_SCHEMA
 
 ROOT = Path(__file__).resolve().parents[1]
+SHOTS = os.environ.get('KSM_SHOTS')
 
 
 def main():
@@ -74,6 +76,29 @@ def main():
             expect(landing.get_by_test_id('tournament-not-viewable')).to_contain_text('Sign in')
             assert guest.request.get(base + f'/api/tournaments/{a}').status == 403
             guest.close()
+            # A password account that has not confirmed its email is told so, and is in once it has (#134).
+            assert api.post(f'/api/tournaments/{a}/directors', data={'email': 'unconfirmed@example.com'}).ok
+            waiting_context = browser.new_context(viewport={'width': 390, 'height': 844})
+            waiting = waiting_context.new_page()
+            waiting.goto(base)
+            waiting.get_by_test_id('library-sign-in').click()
+            waiting.get_by_label('Email').fill('unconfirmed@example.com')
+            waiting.get_by_role('button', name='Continue', exact=True).click()
+            expect(waiting.get_by_test_id('auth0-error')).to_contain_text('open the link we sent to unconfirmed@example.com', timeout=15000)
+            expect(waiting.get_by_test_id('home-tournament')).to_have_count(0)
+            assert waiting.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'phone overflows'
+            if SHOTS:
+                waiting.screenshot(path=f'{SHOTS}/confirm-email.png')
+            come_back = "document.dispatchEvent(new Event('visibilitychange'))"
+            with waiting.expect_response(lambda r: r.url.endswith('/api/auth/me')):
+                waiting.evaluate(come_back)
+            expect(waiting.get_by_test_id('auth0-error')).to_contain_text('Confirm your email first')
+            urllib.request.urlopen(config['issuer'] + 'test/confirm?email=unconfirmed@example.com').close()
+            waiting.evaluate(come_back)
+            expect(waiting.get_by_test_id('home-tournament').filter(has_text='Auth A')).to_be_visible(timeout=15000)
+            expect(waiting.get_by_test_id('auth0-error')).to_have_count(0)
+            waiting_context.close()
+            assert api.delete(f'/api/tournaments/{a}/directors', data={'email': 'unconfirmed@example.com'}).ok
             def signed_device(email, tid, width=1280):
                 context = browser.new_context(viewport={'width': width, 'height': 850})
                 page = context.new_page()
