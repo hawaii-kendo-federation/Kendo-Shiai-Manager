@@ -161,7 +161,7 @@ function ksmForgetCourtDevice(payload?,message?){
   if(here&&ksmLocalMutationVersion>Math.max(ksmConfirmedMutationVersion,ksmOutboxMutationVersion))writeOutbox(tournamentPayload(),'Court tablet removed');
   else if(here&&payload&&!readOutbox())writeOutbox(payload,'Court tablet removed');
   if(storedCourtDevice()?.key===device.key)storeCourtDevice(null);
-  if(!storedCourtDevice())localStorage.removeItem('ksm.tournament.record:'+device.tournamentId);
+  if(storedCourtDevice()?.tournamentId!==device.tournamentId)localStorage.removeItem('ksm.tournament.record:'+device.tournamentId);
   if(!here)return;
   ksmAccountChanged();installRoleBanner(ksmSessionRole);
   showKsmToast(message||`This tablet is no longer connected to its court. Ask the director for a new code.${readOutbox()?' Scores that were not sent are kept on it.':''}`,8000,true);
@@ -244,7 +244,7 @@ window.ksmAuthBridge={
   headers:()=>cloudHeaders(),
   courts:()=>KSMEngine.activeCourts(getState().tournament.settings).map(id=>({id,name:KSMEngine.courtName(id,getState().tournament.settings)})),
   device:()=>{const device=activeCourtDevice();return device&&{court:device.court,name:KSMEngine.courtName(device.court,getState().tournament.settings),expiresAt:device.expiresAt}},
-  pair:(device:CourtDevice)=>{storeCourtDevice(device);location.assign(`/t/${encodeURIComponent(device.tournamentId)}/court/${device.court.toLowerCase()}`)},
+  pair:(device:CourtDevice)=>{const before=storedCourtDevice();if(before&&before.tournamentId!==device.tournamentId)localStorage.removeItem('ksm.tournament.record:'+before.tournamentId);storeCourtDevice(device);location.assign(`/t/${encodeURIComponent(device.tournamentId)}/court/${device.court.toLowerCase()}`)},
   pairRefusal:()=>ksmUnsentRegenerate()?'This browser has a new draw that is not saved yet. Sign in and save it first, or use another device.':'',
   checkDevice:()=>ksmCheckCourtDevice(),
   leaveDevice:()=>ksmLeaveCourtDevice()
