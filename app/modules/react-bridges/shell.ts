@@ -1,3 +1,4 @@
+import {storeCourtDevice,storedCourtDevice} from '../auth/court-device.ts';
 import {getState} from '../../store/index.ts';
 import {selectAllMatches,selectDivisions,selectGenerated} from '../selectors.ts';
 import {cloudHeaders,ksmAccount,readTournamentLibrary,renderHomeTournamentLibrary,setSessionRole,writeTournamentLibrary} from '../auth/auth0-access.ts';
@@ -405,6 +406,7 @@ export async function ksmConfirmDeleteTournament(){
 function ksmForgetTournament(id?){
   if(cloudSession.tournamentId===id)setKsmFileReplace(null);
   localStorage.removeItem('ksm.tournament.record:'+id);
+  if(storedCourtDevice()?.tournamentId===id)storeCourtDevice(null);
   if(cloudSession.tournamentId===id){clearOutbox();ksmResetTournament()}
 
   clearTimeout(ksmQueuedSaveRetryTimer);setKsmQueuedSaveRetryTimer(null);setKsmQueuedSaveRetryAttempt(0);setKsmOutboxMutationVersion(0);

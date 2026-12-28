@@ -1,8 +1,9 @@
-import {activeCourtDevice,courtDeviceFor,storeCourtDevice,storedCourtDevice} from './court-device.ts';
+import {KSM_COURT_DEVICE,activeCourtDevice,courtDeviceFor,storeCourtDevice,storedCourtDevice} from './court-device.ts';
 import type {CourtDevice} from './court-device.ts';
 import {getState} from '../../store/index.ts';
 import * as KSMEngine from '../../engine/index.ts';
-import {localChangesPending} from '../sync/sync-state-and-rebase.ts';
+import {KSM_CLOUD_OUTBOX_KEY,localChangesPending} from '../sync/sync-state-and-rebase.ts';
+import {ksmPendingRestoreMark} from '../sync/undo-regenerate.ts';
 import {ksmAccountCacheTournament,ksmAccountFetchTournament} from '../links/friendly-links.ts';
 import {ksmIsExplicitSpectatorUrl,ksmLinkParams} from '../links/path-urls.ts';
 import {KSM_STAFF_TOURNAMENT,KSM_V316_STAFF_SESSION,initializeCloudRoleFromUrl,installRoleBanner,isReadOnlySession,ksmAccountExpire,ksmAccountHeaders,ksmAccountLoad,ksmAccountReadLibrary,ksmAccountRenderLibrary,ksmAccountSetRole,ksmAccountSocketUrl,ksmAccountToggleStaff,ksmAccountWriteLibrary,paintHomeTournamentLibrary,v316StaffPassword} from '../session/staff-session-and-library.ts';
@@ -49,8 +50,11 @@ function ksmAccountChanged(){
   setSessionRole(v316StaffPassword()?'staff':'spectator');
   window.dispatchEvent(new CustomEvent('ksm:account'));
 }
+// The pairing this tab works with. Another tab of the tablet can end it (localStorage is shared): initAuth0Access()'s
+// storage listener then ends it here too, with this tab's own unsent work.
+let ksmTabDevice:CourtDevice|null=null;
 export function setSessionRole(role){
-  const device=activeCourtDevice();
+  const device=activeCourtDevice();ksmTabDevice=device;
   document.body.classList.toggle('ksm-court-device',!!device);
   if(device)document.body.dataset.courtDevice=device.court;else delete document.body.dataset.courtDevice;
   document.body.classList.toggle('ksm-no-tournament-files',!ksmCanUseTournamentFiles());
@@ -127,11 +131,12 @@ async function ksmPrivateFetch(id){
   const headers=device?{'x-ksm-device-key':device.key}:ksmAccount.token?{authorization:`Bearer ${ksmAccount.token}`}:{...cloudHeaders()};
   const response=await fetch(`/api/tournaments/${encodeURIComponent(id)}`,{headers,cache:'no-store'});
   if(device&&response.status===401){ksmForgetCourtDevice();return ksmPrivateFetch(id)}
-  if(response.status===403){localStorage.removeItem('ksm.tournament.record:'+id);throw Object.assign(new Error('Tournament not viewable (403)'),{code:'tournament-private'});}
+  // A TV or spectator tab of a paired tablet is refused too, but the copy is the tablet's.
+  if(response.status===403){if(storedCourtDevice()?.tournamentId!==id)localStorage.removeItem('ksm.tournament.record:'+id);throw Object.assign(new Error('Tournament not viewable (403)'),{code:'tournament-private'});}
   return response;
 }
 // A paired tablet keeps its tournament's copy also when it is private, so it can reload without internet; the copy goes with the pairing.
-export function ksmCacheTournament(record){if(courtDeviceFor(record.tournamentId))return ksmAccountCacheTournament(record);if(record.isPublic===false){localStorage.removeItem('ksm.tournament.record:'+record.tournamentId);return}if(ksmAccount.enabled&&record.isPublic!==true)return;return ksmAccountCacheTournament(record)}
+export function ksmCacheTournament(record){if(courtDeviceFor(record.tournamentId))return ksmAccountCacheTournament(record);if(record.isPublic===false){if(storedCourtDevice()?.tournamentId!==record.tournamentId)localStorage.removeItem('ksm.tournament.record:'+record.tournamentId);return}if(ksmAccount.enabled&&record.isPublic!==true)return;return ksmAccountCacheTournament(record)}
 export function ksmKeepFailedStartup(error){
   if(error?.code!=='tournament-private')return ksmAccountFailedStartup(error);
   setKsmStartupLoadFailed(true);setKsmStartupHasCache(false);disconnectCloudSocket();
@@ -150,12 +155,13 @@ export function ksmKeepFailedStartup(error){
 // The pairing ended (removed by the director, the event is over, or "Stop using"): this device is a spectator again.
 // Scores it could not send stay queued as staff work and go out when it is paired with this tournament again.
 function ksmForgetCourtDevice(payload?,message?){
-  const device=storedCourtDevice();if(!device)return;
+  const device=ksmTabDevice||storedCourtDevice();if(!device)return;
   const here=device.tournamentId===cloudSession.tournamentId;
   // The queue can be a moment behind the screen: what was scored since then is queued with it, not lost.
   if(here&&ksmLocalMutationVersion>Math.max(ksmConfirmedMutationVersion,ksmOutboxMutationVersion))writeOutbox(tournamentPayload(),'Court tablet removed');
   else if(here&&payload&&!readOutbox())writeOutbox(payload,'Court tablet removed');
-  storeCourtDevice(null);localStorage.removeItem('ksm.tournament.record:'+device.tournamentId);
+  if(storedCourtDevice()?.key===device.key)storeCourtDevice(null);
+  if(!storedCourtDevice())localStorage.removeItem('ksm.tournament.record:'+device.tournamentId);
   if(!here)return;
   ksmAccountChanged();installRoleBanner(ksmSessionRole);
   showKsmToast(message||`This tablet is no longer connected to its court. Ask the director for a new code.${readOutbox()?' Scores that were not sent are kept on it.':''}`,8000,true);
@@ -180,6 +186,20 @@ export function ksmCheckCourtDevice(){
     }catch(_){/* The next close or save asks again. */}
     finally{ksmDeviceCheck=null}
   })();
+}
+/** Another tab paired this tablet, or ended its pairing. */
+function ksmCourtDeviceChangedElsewhere(){
+  const next=activeCourtDevice();
+  if(next?.key===ksmTabDevice?.key)return;
+  if(!next){ksmEndCourtDevice();return}
+  // A tab with this tournament open becomes the tablet too. What it has not sent is queued first.
+  if(!isReadOnlySession()&&ksmLocalMutationVersion>Math.max(ksmConfirmedMutationVersion,ksmOutboxMutationVersion))writeOutbox(tournamentPayload(),'Court tablet paired');
+  location.reload();
+}
+/** A new draw that is not sent yet needs the account that made it: the server refuses it from a tablet. */
+function ksmUnsentRegenerate(){
+  const parse=(value:string|null)=>{try{return JSON.parse(value||'null')}catch(_){return null}};
+  return Object.keys(localStorage).some(key=>key.startsWith(KSM_CLOUD_OUTBOX_KEY)&&parse(localStorage.getItem(key))?.restorePoint==='regenerate')||!!ksmPendingRestoreMark();
 }
 /** "Stop using this tablet": refused while scores are not sent. Returns the reason, or ''. */
 async function ksmLeaveCourtDevice(){
@@ -209,6 +229,7 @@ export function ksmRevealReadyUi(){document.documentElement.classList.add('ksm-u
 // Load-time side effects (the auth-ready promise and its resolver on window, the bridge the account module uses),
 // run from app/js where this file was loaded.
 export function initAuth0Access(){
+window.addEventListener('storage',event=>{if(event.key===KSM_COURT_DEVICE||event.key===null)ksmCourtDeviceChangedElsewhere()});
 ksmAuthReady=new Promise<void>(resolve=>{window.ksmResolveAuthReady=resolve as ()=>void});
 window.ksmAuthBridge={
   state:()=>ksmAccount,
@@ -224,6 +245,7 @@ window.ksmAuthBridge={
   courts:()=>KSMEngine.activeCourts(getState().tournament.settings).map(id=>({id,name:KSMEngine.courtName(id,getState().tournament.settings)})),
   device:()=>{const device=activeCourtDevice();return device&&{court:device.court,name:KSMEngine.courtName(device.court,getState().tournament.settings),expiresAt:device.expiresAt}},
   pair:(device:CourtDevice)=>{storeCourtDevice(device);location.assign(`/t/${encodeURIComponent(device.tournamentId)}/court/${device.court.toLowerCase()}`)},
+  pairRefusal:()=>ksmUnsentRegenerate()?'This browser has a new draw that is not saved yet. Sign in and save it first, or use another device.':'',
   checkDevice:()=>ksmCheckCourtDevice(),
   leaveDevice:()=>ksmLeaveCourtDevice()
 };

@@ -6,7 +6,7 @@ import { CourtTabletMenu, CourtTablets, PairTablet, type PairedDevice, type Tabl
 import { mountIsland } from '../../shared/lib/island.tsx';
 
 type Account = { enabled: boolean; token: string; role: string; globalRole: string; tournamentId: string; email: string; passwordFallback: boolean };
-type Bridge = { state(): Account; tournament(): string; name(): string; update(patch: Partial<Account>): void; reconnect(): void; refreshUi(): void; headers(): Record<string,string>; clearStaff(): void; restore(): Promise<unknown>; library(): Promise<unknown>; courts(): TabletCourt[]; device(): TabletView | null; pair(device: PairedDevice): void; checkDevice(): Promise<void>; leaveDevice(): Promise<string> };
+type Bridge = { state(): Account; tournament(): string; name(): string; update(patch: Partial<Account>): void; reconnect(): void; refreshUi(): void; headers(): Record<string,string>; clearStaff(): void; restore(): Promise<unknown>; library(): Promise<unknown>; courts(): TabletCourt[]; device(): TabletView | null; pair(device: PairedDevice): void; pairRefusal(): string; checkDevice(): Promise<void>; leaveDevice(): Promise<string> };
 const w = window as unknown as { ksmAuthBridge: Bridge; ksmResolveAuthReady(): void; ksmRefreshAccount?: (id?: string) => Promise<void> };
 const bridge = w.ksmAuthBridge;
 let sdk: Auth0Client | undefined;
@@ -155,7 +155,7 @@ mountIsland(strip, <RoleStrip />);
 const management = document.createElement('div');
 document.querySelector('#setup-tournament-actions .setup-tournament-actions > div')?.append(management);
 mountIsland(management, <><Visibility /><AccessPanel /><TabletsPanel /></>);
-const people = document.createElement('div');document.body.append(people);mountIsland(people,<><PeopleHost /><PairTablet pair={device => bridge.pair(device)} /></>);
+const people = document.createElement('div');document.body.append(people);mountIsland(people,<><PeopleHost /><PairTablet pair={device => bridge.pair(device)} refusal={() => bridge.pairRefusal()} /></>);
 // Explicit TV/spectator navigation and tournament renames must repaint the strip as well.
 new MutationObserver(publish).observe(document.body, { attributes: true, attributeFilter: ['class'] });
 document.getElementById('tName')?.addEventListener('input', publish);

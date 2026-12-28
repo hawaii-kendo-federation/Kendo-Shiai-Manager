@@ -6,7 +6,7 @@ import {ksmAccount} from './auth0-access.ts';
 import {ksmIsExplicitSpectatorUrl,ksmLinkParams} from '../links/path-urls.ts';
 import {cloudSession} from '../sync/cloud-session-and-autosave.ts';
 
-const KSM_COURT_DEVICE='ksm.court-device.v1';
+export const KSM_COURT_DEVICE='ksm.court-device.v1';
 export type CourtDevice={key:string,id:string,tournamentId:string,court:'A'|'B'|'C',name:string,expiresAt:string};
 export function storedCourtDevice():CourtDevice|null{
   try{const d=JSON.parse(localStorage.getItem(KSM_COURT_DEVICE)||'null');return d&&typeof d.key==='string'&&d.tournamentId&&['A','B','C'].includes(d.court)?d:null}catch(_){return null}

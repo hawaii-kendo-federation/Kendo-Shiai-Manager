@@ -20,7 +20,7 @@ function QrCode({ text }: { text: string }) {
 
 export function CourtTablets({ id, token, courts }: { id: string; token: string; courts: () => TabletCourt[] }) {
   const [tablets, setTablets] = useState<Tablet[]>([]), [code, setCode] = useState<Code | null>(null);
-  const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false), [error, setError] = useState(''), [loadError, setLoadError] = useState(''), [notice, setNotice] = useState('');
   const url = `/api/tournaments/${encodeURIComponent(id)}/court-devices`;
   const list = courts(), nameOf = (court: string) => list.find(c => c.id === court)?.name || `Court ${court}`;
   // The sign-in token changes every so often; the panel and a shown code stay.
@@ -29,15 +29,15 @@ export function CourtTablets({ id, token, courts }: { id: string; token: string;
     let active = true;
     const load = () => accessRequest<{ devices: Tablet[] }>(url, auth.current).then(result => {
       if (!active) return;
-      setTablets(result.devices);
+      setTablets(result.devices); setLoadError('');
       if (!code) return;
       const joined = result.devices.find(t => t.court === code.court && !code.known.includes(t.id));
       if (joined) { setCode(null); setNotice(`${joined.name} is connected to ${nameOf(joined.court)}.`); }
       else if (Date.parse(code.expiresAt) <= Date.now()) { setCode(null); setNotice('The code is too old. Show a new one.'); }
-    }).catch(e => { if (active && !code) setError((e as Error).message); });
+    }).catch(e => { if (active && !code) setLoadError((e as Error).message); });
     void load();
     // Often while a code waits for its tablet, else only to keep "connected" current.
-    const timer = setInterval(() => { if (!document.hidden && document.querySelector('[data-testid="court-tablets"]')?.getClientRects().length) void load(); }, code ? 3000 : 30000);
+    const timer = setInterval(() => { if (!document.hidden && document.querySelector('[data-testid="court-tablets"]')?.getClientRects().length) void load(); }, code ? 3000 : 20000);
     return () => { active = false; clearInterval(timer); };
   }, [url, code]);
   async function run(work: () => Promise<void>) {
@@ -67,7 +67,7 @@ export function CourtTablets({ id, token, courts }: { id: string; token: string;
       <div><strong>{nameOf(tablet.court)} · {tablet.name}</strong><span>{tablet.connected ? 'Connected' : 'Not connected now'} · works until {until(tablet.expiresAt)}</span></div>
       <button type="button" className="secondary" disabled={busy} aria-label={`Remove ${tablet.name} from ${nameOf(tablet.court)}`} onClick={() => remove(tablet)}>Remove</button>
     </li>)}</ul>
-    {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
+    {(error || loadError) && <p role="alert">{error || loadError}</p>}{notice && <p role="status">{notice}</p>}
   </section>;
 }
 
@@ -78,7 +78,7 @@ function takeSecret(): string {
   history.replaceState(history.state, '', location.pathname + location.search);
   return secret;
 }
-export function PairTablet({ pair }: { pair: (device: PairedDevice) => void }) {
+export function PairTablet({ pair, refusal }: { pair: (device: PairedDevice) => void; refusal: () => string }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false), [secret, setSecret] = useState(''), [code, setCode] = useState(''), [name, setName] = useState('');
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
@@ -92,6 +92,8 @@ export function PairTablet({ pair }: { pair: (device: PairedDevice) => void }) {
   useEffect(() => { if (open) dialog.current?.showModal(); }, [open]);
   if (!open) return null;
   async function connect() {
+    const refused = refusal();
+    if (refused) { setError(refused); return; }
     setBusy(true); setError('');
     try {
       const response = await fetch('/api/court-devices/claim', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...(secret ? { secret } : { code }), name }) });

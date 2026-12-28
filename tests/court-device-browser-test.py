@@ -105,6 +105,13 @@ def main():
             assert record()['updatedBy']['role'] == 'court' and record()['updatedBy']['court'] == 'A'
             print('PASS a point scored on the tablet is saved')
 
+            # A second tab and a TV on the tablet: the TV does not take the tablet's saved copy away.
+            tab = page.context.new_page(); tab.goto(base + f'/t/{tid}/court/a', wait_until='domcontentloaded')
+            expect(tab.get_by_test_id('court-device-role')).to_be_visible(timeout=20000)
+            tv = page.context.new_page(); tv.goto(base + f'/t/{tid}/tv/a', wait_until='domcontentloaded')
+            expect(tv.get_by_test_id('tournament-not-viewable')).to_be_visible(timeout=20000); tv.close()
+            assert page.evaluate("id=>localStorage.getItem('ksm.tournament.record:'+id)", tid)
+
             # Without internet: reload, score, and the score goes out when it is back (a private tournament).
             page.wait_for_function('navigator.serviceWorker.controller !== null || navigator.serviceWorker.ready.then(()=>true)')
             page.reload(wait_until='domcontentloaded'); expect(strip).to_be_visible(timeout=20000)
@@ -129,6 +136,9 @@ def main():
             page.context.set_offline(False)
             expect(strip).to_have_count(0, timeout=40000)
             expect(page.get_by_test_id('tournament-not-viewable')).to_be_visible(timeout=20000)
+            expect(tab.get_by_test_id('tournament-not-viewable')).to_be_visible(timeout=20000)
+            assert tab.evaluate('document.body.classList.contains("ksm-spectator")'), 'the second tab still scores'
+            tab.close()
             shot(page, 'tablet-removed')
             assert reds() == 1, 'a removed tablet saved'
             assert page.evaluate("localStorage.getItem('ksm.court-device.v1')") is None
@@ -144,6 +154,7 @@ def main():
             with director.expect_response(lambda r: r.url.endswith('/court-devices') and r.request.method == 'POST') as made:
                 panel.get_by_test_id('tablet-code-b').click()
             second = KsmApp.open_device(browser, base, 'second', problems, path='/#pair=' + made.value.json()['secret'], viewport={'width': 390, 'height': 800})
+            expect(second.page.get_by_test_id('pair-tablet')).to_be_visible(timeout=20000)
             assert '#pair' not in second.page.url
             expect(second.page.get_by_test_id('pair-code')).to_have_count(0)
             second.page.get_by_test_id('pair-connect').click()
