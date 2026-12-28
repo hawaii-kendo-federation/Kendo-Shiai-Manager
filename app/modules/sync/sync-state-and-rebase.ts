@@ -1,3 +1,4 @@
+import {activeCourtDevice} from '../auth/court-device.ts';
 import {selectCurrentCourt} from '../selectors.ts';
 import {DIVISION_PRESETS} from '../app-state.ts';
 import {ksmSetCurrentCourt,ksmSetPublicCourt} from '../device-actions.ts';
@@ -125,7 +126,7 @@ export function clearLocalCourtDivisions(){if(KSMEngine.COURTS.some(c=>ksmLocalC
 export function storedCourtPin(tournamentId?){const key=courtPinStorageKey(tournamentId),value=sessionStorage.getItem(key)||localStorage.getItem(key);return value?normalizeCourt(value):null}
 function courtPinStorageKey(tournamentId?){const id=tournamentId||cloudSession?.tournamentId||ksmLinkParams().get('tournament')||'unassigned';const view=isTvSession()?'tv':'court';return `${KSM_PINNED_COURT_PREFIX}:${id}:${view}`}
 export function pinnedCourt(){const stored=storedCourtPin();if(stored)return stored;const fromUrl=ksmLinkParams().get('court');if(fromUrl)return normalizeCourt(fromUrl);return cloudSession?.court?normalizeCourt(cloudSession.court):null}
-export function pinCourtLocally(court?){const normalized=normalizeCourt(court),key=courtPinStorageKey();sessionStorage.setItem(key,normalized);localStorage.setItem(key,normalized);cloudSession.court=normalized;persistCloudSession();return normalized}
+export function pinCourtLocally(court?){const normalized=normalizeCourt(activeCourtDevice()?.court||court),key=courtPinStorageKey();sessionStorage.setItem(key,normalized);localStorage.setItem(key,normalized);cloudSession.court=normalized;persistCloudSession();return normalized}
 export function restorePinnedCourt(){const court=pinnedCourt();if(!court)return null;cloudSession.court=court;ksmSetCurrentCourt(court);if(isTvSession())ksmSetPublicCourt(court);return court}
 export function localChangesPending(){return ksmLocalMutationVersion>ksmConfirmedMutationVersion||Boolean(ksmSaveTimer||ksmCloudTimer||ksmCloudSaveInFlight||ksmCloudSavePending||readOutbox())}
 export function deferRemoteRecord(record?,reason='Local changes pending'){if(!record)return false;if(!ksmDeferredSyncRecord||Number(record.revision||0)>Number(ksmDeferredSyncRecord.revision||0))ksmDeferredSyncRecord=record;clearTimeout(ksmDeferredSyncTimer);ksmDeferredSyncTimer=setTimeout(applyDeferredSyncRecord,1800);writeCloudDiagnosticsState({stage:'Remote snapshot deferred',deferredRevision:Number(record.revision||0),deferredReason:reason,pinnedCourt:pinnedCourt()||''});return false}

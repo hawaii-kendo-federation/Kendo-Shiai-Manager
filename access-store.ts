@@ -1,5 +1,13 @@
 import { normalizeEmail, isAdmin } from './auth0-worker.ts';
 
+// Court tablet pairing (#68): a director's code is used once, within 5 minutes. The 6 numbers are typed, so
+// wrong ones are counted over all tournaments (a tablet that types a code does not know its tournament yet) and
+// typing stops for the rest of the window at the limit. The QR code carries a long secret instead, which cannot
+// be guessed, so it is not counted and keeps working while typing is stopped.
+export const PAIRING_CODE_TTL_MS = 5 * 60 * 1000;
+export const PAIRING_WRONG_LIMIT = 50;
+const PAIRING_WRONG_WINDOW_MS = 5 * 60 * 1000;
+
 // Central access persistence. follows (#44) and participant_links (#132) will be
 // added here later. Keep SQL and identity linking here so storage can move to D1.
 export class AccessStore {
@@ -20,6 +28,7 @@ export class AccessStore {
       INSERT OR IGNORE INTO meta VALUES('schema_version', '1');
       CREATE TABLE IF NOT EXISTS user_identities(sub TEXT PRIMARY KEY, user_id TEXT NOT NULL, provider TEXT, linked_at TEXT);
       CREATE INDEX IF NOT EXISTS identities_user ON user_identities(user_id);
+      CREATE TABLE IF NOT EXISTS pairing_codes(code TEXT PRIMARY KEY, secret TEXT NOT NULL, tournament_id TEXT NOT NULL, court TEXT NOT NULL, created_by TEXT, expires_at INTEGER NOT NULL);
     `);
     this.storage.transactionSync(() => {
       if (this.rows("SELECT value FROM meta WHERE key='schema_version'")[0]?.value === '2') return;
@@ -226,8 +235,39 @@ export class AccessStore {
       return {ok:true,userId:target.id,tournaments,wasAdmin,soleOwnerTournaments};
     });
   }
+  /** A new code for one court. It replaces that court's earlier code. `secret` is the SHA-256 of the QR code's secret. */
+  createPairing({id, court, secret, by = '', now}) {
+    return this.storage.transactionSync(() => {
+      if (this.rows('SELECT 1 FROM meta WHERE key=?', `deleted:${id}`).length) return {ok:false,status:410,error:'Tournament deleted'};
+      this.sql.exec('DELETE FROM pairing_codes WHERE expires_at<=? OR (tournament_id=? AND court=?)', now, id, court);
+      let code;
+      do code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
+      while (this.rows('SELECT 1 FROM pairing_codes WHERE code=?', code).length);
+      const expiresAt = now + PAIRING_CODE_TTL_MS;
+      this.sql.exec('INSERT INTO pairing_codes VALUES(?,?,?,?,?,?)', code, secret, id, court, by, expiresAt);
+      return {ok:true,code,expiresAt};
+    });
+  }
+  /** Uses a code up: by its 6 numbers (counted when wrong) or by the QR code's secret (its SHA-256). */
+  claimPairing({code = '', secret = '', now}) {
+    return this.storage.transactionSync(() => {
+      const wrong = JSON.parse(this.rows("SELECT value FROM meta WHERE key='pairing_wrong'")[0]?.value || 'null');
+      const count = wrong && wrong.until > now ? wrong.count : 0;
+      if (!secret && count >= PAIRING_WRONG_LIMIT) return {ok:false,status:429,code:'pairing-locked',error:'Too many wrong codes. Scan the QR code instead, or wait a few minutes.'};
+      const row = (secret
+        ? this.rows('SELECT * FROM pairing_codes WHERE secret=? AND expires_at>?', secret, now)
+        : this.rows('SELECT * FROM pairing_codes WHERE code=? AND expires_at>?', code, now))[0];
+      if (!row) {
+        if (!secret) this.sql.exec("INSERT INTO meta VALUES('pairing_wrong',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", JSON.stringify({count:count + 1, until:count ? wrong.until : now + PAIRING_WRONG_WINDOW_MS}));
+        return {ok:false,status:404,code:'pairing-unknown',error:'That code is wrong, already used or too old. Ask the director for a new one.'};
+      }
+      this.sql.exec('DELETE FROM pairing_codes WHERE code=?', row.code);
+      return {ok:true,tournamentId:row.tournament_id,court:row.court,by:row.created_by};
+    });
+  }
   removeTournament({id}) {
     return this.storage.transactionSync(() => {
+      this.sql.exec('DELETE FROM pairing_codes WHERE tournament_id=?', id);
       this.sql.exec('INSERT OR IGNORE INTO meta VALUES(?,?)', `deleted:${id}`, new Date().toISOString());
       this.sql.exec('DELETE FROM tournament_access WHERE tournament_id=?', id);
       this.sql.exec('DELETE FROM invites WHERE scope=?', id);

@@ -14,6 +14,7 @@
 // ==========================================================
 // Preserve an explicit read-only query before the path migration removes legacy keys.
 // Set by initPathUrls() (a module's top level only declares), before the address is rewritten.
+import {activeCourtDevice,storedCourtDevice} from '../auth/court-device.ts';
 import {getState} from '../../store/index.ts';
 import {selectCurrentCourt,selectRegMode} from '../selectors.ts';
 import {readTournamentLibrary} from '../auth/auth0-access.ts';
@@ -65,7 +66,7 @@ export function ksmRecordScreenPath(view?){
   ksmReplaceUrl(KSMEngine.routePath(route)+location.search+location.hash);
   setKsmTournamentAddress(location.pathname+location.search+location.hash);
 }
-export function ksmHeaderLogo(){if(!isReadOnlySession())return showHomePage();navigateTo(KSMEngine.TOURNAMENT_HOME.view)}
+export function ksmHeaderLogo(){if(activeCourtDevice())return openCourt(activeCourtDevice()!.court);if(!isReadOnlySession())return showHomePage();navigateTo(KSMEngine.TOURNAMENT_HOME.view)}
 export function ksmTournamentHomeUrl(){return cloudSession.tournamentId?ksmLinkUrl({screen:KSMEngine.DEFAULT_TOURNAMENT_SCREEN,id:cloudSession.tournamentId}):'/'}
 export function ksmShowRequestedScreen(){
   const screen=ksmResolvedUrl().route.screen;
@@ -98,6 +99,9 @@ export function initPathUrls(){
   ksmExplicitSpectatorUrl=new URLSearchParams(location.search).get('role')==='spectator'||new URLSearchParams(location.search).has('spectator');
   (function ksmApplyPathRoute(){
     if(typeof location==='undefined'||typeof history==='undefined'||typeof KSMEngine==='undefined')return;
+    // A paired court tablet (#68) that opens the bare address goes to its court.
+    const tablet=storedCourtDevice();
+    if(tablet&&location.pathname==='/'&&!location.search&&!location.hash&&Date.parse(tablet.expiresAt)>Date.now())ksmReplaceUrl(KSMEngine.routePath({screen:'court',id:tablet.tournamentId,court:tablet.court}));
     const resolved=ksmResolvedUrl();
     if(resolved.redirect!==null)ksmReplaceUrl(resolved.redirect+(resolved.route.screen==='invalid'?'':location.hash));
   })();

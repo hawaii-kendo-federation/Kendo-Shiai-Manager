@@ -89,6 +89,7 @@ export function Library() {
             <span className="library-account-email">{input.accountEmail}</span>
             <span className="small sub">{input.accountRole === 'admin' ? 'Admin' : input.accountRole === 'creator' ? 'Creator' : Object.values(input.accessLabels||{}).includes('owner') ? 'Owner' : input.authorizedIds?.length ? 'Director' : 'No management access'}</span>
           </div>}
+          {!input.accountEmail && <button type="button" className="secondary" data-testid="library-pair-tablet" onClick={() => window.dispatchEvent(new CustomEvent('ksm:pair-tablet'))}>Set up a court tablet</button>}
           <button type="button" data-testid="library-sign-in" onClick={() => window.dispatchEvent(new CustomEvent(input.accountEmail && !input.authInvalid ? 'ksm:sign-out' : 'ksm:sign-in'))}>{input.authInvalid ? 'Sign in again' : input.accountEmail ? 'Sign out' : 'Sign in'}</button>
         </div>}
       </div>
