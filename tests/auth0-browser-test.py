@@ -85,6 +85,7 @@ def main():
             waiting.get_by_label('Email').fill('unconfirmed@example.com')
             waiting.get_by_role('button', name='Continue', exact=True).click()
             expect(waiting.get_by_test_id('auth0-error')).to_contain_text('open the link we sent to unconfirmed@example.com', timeout=15000)
+            expect(waiting.get_by_test_id('auth0-error')).not_to_contain_text('Sign-in failed')
             expect(waiting.get_by_test_id('home-tournament')).to_have_count(0)
             assert waiting.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'phone overflows'
             if SHOTS:
@@ -98,6 +99,19 @@ def main():
             expect(waiting.get_by_test_id('home-tournament').filter(has_text='Auth A')).to_be_visible(timeout=15000)
             expect(waiting.get_by_test_id('auth0-error')).to_have_count(0)
             waiting_context.close()
+            # The same by reloading the page, whose saved token is from before the confirmation.
+            reloaded_context = browser.new_context()
+            reloaded = reloaded_context.new_page()
+            reloaded.goto(base)
+            reloaded.get_by_test_id('library-sign-in').click()
+            reloaded.get_by_label('Email').fill('unconfirmed2@example.com')
+            reloaded.get_by_role('button', name='Continue', exact=True).click()
+            expect(reloaded.get_by_test_id('auth0-error')).to_contain_text('Confirm your email first', timeout=15000)
+            urllib.request.urlopen(config['issuer'] + 'test/confirm?email=unconfirmed2@example.com').close()
+            reloaded.reload()
+            expect(reloaded.get_by_test_id('library-sign-in')).to_have_text('Sign out', timeout=15000)
+            expect(reloaded.get_by_test_id('auth0-error')).to_have_count(0)
+            reloaded_context.close()
             assert api.delete(f'/api/tournaments/{a}/directors', data={'email': 'unconfirmed@example.com'}).ok
             def signed_device(email, tid, width=1280):
                 context = browser.new_context(viewport={'width': width, 'height': 850})

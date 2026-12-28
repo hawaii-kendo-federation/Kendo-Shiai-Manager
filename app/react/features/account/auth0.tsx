@@ -30,15 +30,17 @@ async function authFetch(url: string, init: RequestInit = {}, timeoutMs = 8000) 
   try { return await fetch(url, { ...init, signal: controller.signal }); }
   finally { clearTimeout(timeout); }
 }
-async function refresh(id = bridge.tournament()) {
+async function refresh(id = bridge.tournament()): Promise<void> {
   if (!sdk || (!bridge.state().email && !(await sdk.isAuthenticated()))) return;
   // Only a new token says that the email was confirmed since the last one.
   const token = await sdk.getTokenSilently({ timeoutInSeconds: 10, cacheMode: unconfirmed ? 'off' : 'on' });
   const headers = { authorization: `Bearer ${token}` };
   const me = await authFetch('/api/auth/me', { headers, cache: 'no-store' });
   if (me.status === 401) {
-    const user = await sdk.getUser();
+    const user = await sdk.getUser(), askedAgain = unconfirmed;
     unconfirmed = user?.email_verified === false;
+    // The token can be from before the email was confirmed (a reload in the same tab): ask once for a new one.
+    if (unconfirmed && !askedAgain) return refresh(id);
     if (unconfirmed) throw new AccessDenied(`Confirm your email first: open the link we sent to ${user?.email || 'your address'}, then come back here. It can be in the spam folder.`);
   }
   if (!me.ok) throw new (me.status === 401 || me.status === 403 ? AccessDenied : Error)('Sign-in could not be verified.');

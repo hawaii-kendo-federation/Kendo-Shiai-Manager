@@ -93,7 +93,7 @@ export function Library() {
           <button type="button" data-testid="library-sign-in" onClick={() => window.dispatchEvent(new CustomEvent(input.accountEmail && !input.authInvalid ? 'ksm:sign-out' : 'ksm:sign-in'))}>{input.authInvalid ? 'Sign in again' : input.accountEmail ? 'Sign out' : 'Sign in'}</button>
         </div>}
       </div>
-      {accounts && signInError && <p className="sub" role="alert" data-testid="auth0-error">Sign-in failed: {signInError}</p>}
+      {accounts && signInError && <p className="sub" role="alert" data-testid="auth0-error">{signInError.startsWith('Confirm your email') ? '' : 'Sign-in failed: '}{signInError}</p>}
       <div className="home-head">
         <div><h2>{accounts ? 'Tournaments' : LIBRARY_HEADING}</h2><p>{accounts ? (input.accountEmail ? 'Manage your assigned tournaments or open a public tournament to watch.' : 'Open a public tournament to watch, or sign in to manage your tournaments.') : LIBRARY_INTRO}</p></div>
         <div className="actions">
