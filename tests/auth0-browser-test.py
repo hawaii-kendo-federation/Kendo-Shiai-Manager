@@ -1,5 +1,6 @@
 """Real SPA SDK redirect/PKCE against a local OAuth/JWKS mock; real Worker checks all roles."""
 import json
+import os
 import subprocess
 import urllib.request
 from pathlib import Path
@@ -9,6 +10,7 @@ from ksm_server import local_worker
 from ksm_app import CLIENT_SCHEMA
 
 ROOT = Path(__file__).resolve().parents[1]
+SHOTS = os.environ.get('KSM_SHOTS')
 
 
 def main():
@@ -74,6 +76,72 @@ def main():
             expect(landing.get_by_test_id('tournament-not-viewable')).to_contain_text('Sign in')
             assert guest.request.get(base + f'/api/tournaments/{a}').status == 403
             guest.close()
+            # A password account that has not confirmed its email is told so, and is in once it has (#134).
+            assert api.post(f'/api/tournaments/{a}/directors', data={'email': 'unconfirmed@example.com'}).ok
+            waiting_context = browser.new_context(viewport={'width': 390, 'height': 844})
+            waiting = waiting_context.new_page()
+            waiting.goto(base)
+            waiting.get_by_test_id('library-sign-in').click()
+            waiting.get_by_label('Email').fill('unconfirmed@example.com')
+            waiting.get_by_role('button', name='Continue', exact=True).click()
+            expect(waiting.get_by_test_id('auth0-error')).to_contain_text('open the link we sent to unconfirmed@example.com', timeout=15000)
+            expect(waiting.get_by_test_id('auth0-error')).not_to_contain_text('Sign-in failed')
+            expect(waiting.get_by_test_id('home-tournament')).to_have_count(0)
+            assert waiting.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'phone overflows'
+            if SHOTS:
+                waiting.screenshot(path=f'{SHOTS}/confirm-email.png')
+            come_back = "document.dispatchEvent(new Event('visibilitychange'))"
+            def back_until(page, ready):
+                # A return can join a token request that began before the email was confirmed; people come back again too.
+                for _ in range(30):
+                    page.evaluate(come_back)
+                    page.wait_for_timeout(500)
+                    if ready.count():
+                        return
+            with waiting.expect_response(lambda r: r.url.endswith('/api/auth/me')):
+                waiting.evaluate(come_back)
+            expect(waiting.get_by_test_id('auth0-error')).to_contain_text('Confirm your email first')
+            urllib.request.urlopen(config['issuer'] + 'test/confirm?email=unconfirmed@example.com').close()
+            back_until(waiting, waiting.get_by_test_id('home-tournament').filter(has_text='Auth A'))
+            expect(waiting.get_by_test_id('home-tournament').filter(has_text='Auth A')).to_be_visible(timeout=15000)
+            expect(waiting.get_by_test_id('auth0-error')).to_have_count(0)
+            waiting_context.close()
+            # The same by reloading the page, whose saved token is from before the confirmation.
+            reloaded_context = browser.new_context()
+            reloaded = reloaded_context.new_page()
+            reloaded.goto(base)
+            reloaded.get_by_test_id('library-sign-in').click()
+            reloaded.get_by_label('Email').fill('unconfirmed2@example.com')
+            reloaded.get_by_role('button', name='Continue', exact=True).click()
+            expect(reloaded.get_by_test_id('auth0-error')).to_contain_text('Confirm your email first', timeout=15000)
+            urllib.request.urlopen(config['issuer'] + 'test/confirm?email=unconfirmed2@example.com').close()
+            reloaded.reload()
+            expect(reloaded.get_by_test_id('library-sign-in')).to_have_text('Sign out', timeout=15000)
+            expect(reloaded.get_by_test_id('auth0-error')).to_have_count(0)
+            reloaded_context.close()
+            # From a private tournament's link: the page opens once the email is confirmed; a failed check keeps the message.
+            assert api.post(f'/api/tournaments/{a}/directors', data={'email': 'unconfirmed3@example.com'}).ok
+            linked_context = browser.new_context()
+            linked = linked_context.new_page()
+            linked.goto(base + f'/t/{a}/overview')
+            linked.get_by_test_id('tournament-not-viewable').get_by_role('button', name='Sign in').click()
+            linked.get_by_label('Email').fill('unconfirmed3@example.com')
+            linked.get_by_role('button', name='Continue', exact=True).click()
+            expect(linked.get_by_role('status').filter(has_text='Confirm your email first')).to_be_visible(timeout=15000)
+            linked.route('**/api/auth/me', lambda route: route.abort())
+            with linked.expect_event('requestfailed'):
+                linked.evaluate(come_back)
+            linked.wait_for_timeout(300)
+            expect(linked.get_by_role('status').filter(has_text='Confirm your email first')).to_be_visible()
+            linked.unroute('**/api/auth/me')
+            urllib.request.urlopen(config['issuer'] + 'test/confirm?email=unconfirmed3@example.com').close()
+            back_until(linked, linked.get_by_test_id('account-role'))
+            expect(linked.get_by_test_id('account-role')).to_contain_text('Director', timeout=15000)
+            expect(linked.get_by_test_id('tournament-not-viewable')).to_have_count(0, timeout=15000)
+            expect(linked.locator('main section.view:not(.hidden)').first).to_be_visible()
+            linked_context.close()
+            assert api.delete(f'/api/tournaments/{a}/directors', data={'email': 'unconfirmed3@example.com'}).ok
+            assert api.delete(f'/api/tournaments/{a}/directors', data={'email': 'unconfirmed@example.com'}).ok
             def signed_device(email, tid, width=1280):
                 context = browser.new_context(viewport={'width': width, 'height': 850})
                 page = context.new_page()

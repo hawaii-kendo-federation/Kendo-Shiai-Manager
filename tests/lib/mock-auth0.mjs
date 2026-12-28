@@ -7,7 +7,11 @@ export async function mockAuth0() {
   const { privateKey, publicKey } = await generateKeyPair('RS256');
   const jwk = { ...await exportJWK(publicKey), kid: 'local-key', alg: 'RS256', use: 'sig' };
   let issuer, jwksRequests = 0;
-  const codes = new Map(), refreshTokens = new Map();
+  const codes = new Map(), refreshTokens = new Map(), confirmed = new Set();
+  // An unconfirmed* address is a password account whose email is not confirmed until /test/confirm; like the real
+  // login Action, its access token then has no email claims.
+  const isConfirmed = email => !email.startsWith('unconfirmed') || confirmed.has(email);
+  const emailClaims = email => isConfirmed(email) ? {} : { [EMAIL_CLAIM]: undefined, [VERIFIED_CLAIM]: undefined };
   const audience = 'https://ksm.test/api', clientId = 'mock-spa';
   async function token(email = 'admin@example.com', claims = {}, key = privateKey) {
     return new SignJWT({ iss: issuer, aud: audience, sub: `mock|${email}`, iat: Math.floor(Date.now()/1000), exp: Math.floor(Date.now()/1000)+3600, [EMAIL_CLAIM]: email, [VERIFIED_CLAIM]: true, ...claims }).setProtectedHeader({ alg: 'RS256', kid: jwk.kid }).sign(key);
@@ -20,6 +24,7 @@ export async function mockAuth0() {
     const send = body => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(body)); };
     if (url.pathname === '/.well-known/jwks.json') { jwksRequests++; send({ keys: [jwk] }); return; }
     if (url.pathname === '/test/token') { send({ token: await token(url.searchParams.get('email') || undefined) }); return; }
+    if (url.pathname === '/test/confirm') { confirmed.add(url.searchParams.get('email')); send({}); return; }
     if (url.pathname === '/authorize') {
       if (url.searchParams.get('prompt') === 'none') {
         const redirect = new URL(url.searchParams.get('redirect_uri'));
@@ -54,14 +59,14 @@ export async function mockAuth0() {
         if (!email || body.client_id !== clientId) { res.writeHead(400); send({error:'invalid_grant'}); return; }
         refreshTokens.delete(body.refresh_token);
         const refresh_token = randomUUID(); refreshTokens.set(refresh_token, email);
-        const id_token = await new SignJWT({email,email_verified:true}).setProtectedHeader({alg:'RS256',kid:jwk.kid}).setIssuer(issuer).setAudience(clientId).setSubject(`mock|${email}`).setIssuedAt().setExpirationTime('1h').sign(privateKey);
-        send({access_token:await token(email),refresh_token,id_token,token_type:'Bearer',expires_in:3600,scope:'openid profile email offline_access'}); return;
+        const id_token = await new SignJWT({email,email_verified:isConfirmed(email)}).setProtectedHeader({alg:'RS256',kid:jwk.kid}).setIssuer(issuer).setAudience(clientId).setSubject(`mock|${email}`).setIssuedAt().setExpirationTime('1h').sign(privateKey);
+        send({access_token:await token(email,emailClaims(email)),refresh_token,id_token,token_type:'Bearer',expires_in:3600,scope:'openid profile email offline_access'}); return;
       }
       const authorization = codes.get(body.code); codes.delete(body.code);
       if (!authorization || createHash('sha256').update(body.code_verifier || '').digest('base64url') !== authorization.code_challenge || body.redirect_uri !== authorization.redirect_uri || body.client_id !== clientId) { res.writeHead(400); send({ error: 'invalid_grant' }); return; }
-      const id_token = await new SignJWT({ email: authorization.email, email_verified: true, nonce: authorization.nonce }).setProtectedHeader({ alg:'RS256',kid:jwk.kid }).setIssuer(issuer).setAudience(clientId).setSubject(`mock|${authorization.email}`).setIssuedAt().setExpirationTime('1h').sign(privateKey);
+      const id_token = await new SignJWT({ email: authorization.email, email_verified: isConfirmed(authorization.email), nonce: authorization.nonce }).setProtectedHeader({ alg:'RS256',kid:jwk.kid }).setIssuer(issuer).setAudience(clientId).setSubject(`mock|${authorization.email}`).setIssuedAt().setExpirationTime('1h').sign(privateKey);
       const refresh_token = randomUUID(); refreshTokens.set(refresh_token, authorization.email);
-      send({ refresh_token, access_token: await token(authorization.email), id_token, token_type:'Bearer', expires_in:3600, scope:'openid profile email offline_access' }); return;
+      send({ refresh_token, access_token: await token(authorization.email, emailClaims(authorization.email)), id_token, token_type:'Bearer', expires_in:3600, scope:'openid profile email offline_access' }); return;
     }
     if (url.pathname === '/v2/logout') { res.writeHead(302, {location:url.searchParams.get('returnTo')}).end(); return; }
     res.writeHead(404).end();

@@ -12,6 +12,8 @@ const bridge = w.ksmAuthBridge;
 let sdk: Auth0Client | undefined;
 let snapshot = { ...bridge.state() };
 let message = '';
+// Signed in with a password account whose email is not confirmed yet: the server refuses its token.
+let unconfirmed = false;
 const listeners = new Set<() => void>();
 function publish() {
   snapshot = { ...bridge.state() };
@@ -28,11 +30,19 @@ async function authFetch(url: string, init: RequestInit = {}, timeoutMs = 8000) 
   try { return await fetch(url, { ...init, signal: controller.signal }); }
   finally { clearTimeout(timeout); }
 }
-async function refresh(id = bridge.tournament()) {
+async function refresh(id = bridge.tournament()): Promise<void> {
   if (!sdk || (!bridge.state().email && !(await sdk.isAuthenticated()))) return;
-  const token = await sdk.getTokenSilently({ timeoutInSeconds: 10 });
+  // Only a new token says that the email was confirmed since the last one.
+  const token = await sdk.getTokenSilently({ timeoutInSeconds: 10, cacheMode: unconfirmed ? 'off' : 'on' });
   const headers = { authorization: `Bearer ${token}` };
   const me = await authFetch('/api/auth/me', { headers, cache: 'no-store' });
+  if (me.status === 401) {
+    const user = await sdk.getUser(), askedAgain = unconfirmed;
+    unconfirmed = user?.email_verified === false;
+    // The token can be from before the email was confirmed (a reload in the same tab): ask once for a new one.
+    if (unconfirmed && !askedAgain) return refresh(id);
+    if (unconfirmed) throw new AccessDenied(`Confirm your email first: open the link we sent to ${user?.email || 'your address'}, then come back here. It can be in the spam folder.`);
+  }
   if (!me.ok) throw new (me.status === 401 || me.status === 403 ? AccessDenied : Error)('Sign-in could not be verified.');
   const account = await me.json() as { email: string; role: string };
   const access = id ? await authFetch(`/api/tournaments/${encodeURIComponent(id)}/access`, { headers, cache: 'no-store' }) : null;
@@ -40,6 +50,7 @@ async function refresh(id = bridge.tournament()) {
   const permission = access ? await access.json() as { role: string; passwordFallback: boolean } : { role: account.role, passwordFallback: true };
   // A request begun for A must never grant access while B is displayed.
   bridge.update({ token, globalRole: account.role, email: account.email, role: permission.role, tournamentId: id, passwordFallback: permission.passwordFallback });
+  unconfirmed = false;
 }
 w.ksmRefreshAccount = async id => {
   const before = { ...bridge.state() };
@@ -48,7 +59,8 @@ w.ksmRefreshAccount = async id => {
     const code = (error as { error?: string }).error;
     const denied = error instanceof AccessDenied || ['login_required', 'consent_required'].includes(code || '');
     if (denied) bridge.update({ token: '', role: 'spectator', globalRole: 'spectator' });
-    message = denied ? (error as Error).message : '';
+    // Without internet the reason somebody is not signed in yet stays on the screen.
+    message = denied ? (error as Error).message : unconfirmed ? message : '';
   }
   const after = bridge.state();
   if (before.token !== after.token || before.role !== after.role || before.globalRole !== after.globalRole) bridge.reconnect();
@@ -160,6 +172,11 @@ const people = document.createElement('div');document.body.append(people);mountI
 new MutationObserver(publish).observe(document.body, { attributes: true, attributeFilter: ['class'] });
 document.getElementById('tName')?.addEventListener('input', publish);
 }
+// Loads the page's tournament again. A private one this account cannot see already shows its own notice.
+async function restore() {
+  try { await bridge.restore(); }
+  catch (error) { if ((error as { code?: string }).code !== 'tournament-private') throw error; }
+}
 async function initialize() {
   const startupTimer = window.setTimeout(() => {
     bridge.update({ enabled: true, passwordFallback: false });
@@ -187,13 +204,14 @@ async function initialize() {
       history.replaceState(null, '', target.startsWith('/') && !target.startsWith('//') && !target.includes('\\') ? target : '/');
       w.ksmResolveAuthReady();
       await w.ksmRefreshAccount?.();
-      await bridge.restore();
+      await restore();
     }
     if (!(await sdk.isAuthenticated())) { try { await sdk.getTokenSilently({ timeoutInSeconds: 10 }); } catch (_) { /* No Auth0 session yet. */ } }
     if (await sdk.isAuthenticated()) await w.ksmRefreshAccount?.();
     await bridge.library();
     bridge.refreshUi(); bridge.reconnect(); void bridge.checkDevice();
     setInterval(() => { if (bridge.state().email) void w.ksmRefreshAccount?.().then(() => bridge.refreshUi()); }, 30000);
+    document.addEventListener('visibilitychange', () => { if (unconfirmed && document.visibilityState === 'visible') void w.ksmRefreshAccount?.().then(async () => { if (!unconfirmed) { await restore(); await bridge.library(); bridge.refreshUi(); bridge.reconnect(); } }); });
     window.addEventListener('online', () => { void w.ksmRefreshAccount?.().then(() => bridge.reconnect()); });
   } catch (error) {
     if (!sdk) {
