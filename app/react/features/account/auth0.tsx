@@ -2,10 +2,11 @@ import { Auth0Client } from '@auth0/auth0-spa-js';
 import { tabSessionCache } from './auth-session-cache.ts';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { PeopleAccess, TournamentAccess } from './access-ui.tsx';
+import { CourtTabletMenu, CourtTablets, PairTablet, type PairedDevice, type TabletCourt, type TabletView } from './court-tablets.tsx';
 import { mountIsland } from '../../shared/lib/island.tsx';
 
 type Account = { enabled: boolean; token: string; role: string; globalRole: string; tournamentId: string; email: string; passwordFallback: boolean };
-type Bridge = { state(): Account; tournament(): string; name(): string; update(patch: Partial<Account>): void; reconnect(): void; refreshUi(): void; headers(): Record<string,string>; clearStaff(): void; restore(): Promise<unknown>; library(): Promise<unknown> };
+type Bridge = { state(): Account; tournament(): string; name(): string; update(patch: Partial<Account>): void; reconnect(): void; refreshUi(): void; headers(): Record<string,string>; clearStaff(): void; restore(): Promise<unknown>; library(): Promise<unknown>; courts(): TabletCourt[]; device(): TabletView | null; pair(device: PairedDevice): void; pairRefusal(): string; checkDevice(): Promise<void>; leaveDevice(): Promise<string> };
 const w = window as unknown as { ksmAuthBridge: Bridge; ksmResolveAuthReady(): void; ksmRefreshAccount?: (id?: string) => Promise<void> };
 const bridge = w.ksmAuthBridge;
 let sdk: Auth0Client | undefined;
@@ -74,11 +75,15 @@ function accountRole(account: Account) {
 function AuthControls() {
   const account = useSyncExternalStore(subscribe, () => snapshot);
   if (!account.enabled) return null;
+  const device = bridge.device();
+  if (device) return <CourtTabletMenu device={device} tournament={bridge.name()} leave={() => bridge.leaveDevice()} />;
   return <>{account.email ? <details className="ksm-account-menu"><summary>Account</summary><div className="ksm-account-panel"><strong>{account.email}</strong><span>{accountRole(account) ? accountRole(account).charAt(0).toUpperCase()+accountRole(account).slice(1) : 'Spectator'}</span><a href="/">Tournament Library</a>{account.globalRole === 'admin' && <button type="button" onClick={openPeople}>People &amp; access</button>}<button type="button" className="secondary" data-testid="auth0-sign-in" onClick={() => { void logout(); }}>Sign out</button></div></details> : <button type="button" className="secondary" data-testid="auth0-sign-in" onClick={() => { void login(); }}>Sign in</button>}{message && <span role="status">{message}</span>}</>;
 }
 function RoleStrip() {
   const account = useSyncExternalStore(subscribe, () => snapshot);
   const role = accountRole(account);
+  const device = account.enabled && !document.body.classList.contains('ksm-home') ? bridge.device() : null;
+  if (device) return <div className={`ksm-role-strip ksm-role-court-${device.court.toLowerCase()}`} data-testid="court-device-role" role="status">{`◆ ${device.name.toUpperCase()} · SCORING`}</div>;
   if (!account.enabled || !account.token || !role || document.body.classList.contains('ksm-tv') || document.body.classList.contains('ksm-spectator') && !!bridge.tournament()) return null;
   return <div className={`ksm-role-strip ksm-role-${['owner','director'].includes(role)?'director':'admin'}`} data-testid="account-role" role="status">{`◆ ${role.charAt(0).toUpperCase()+role.slice(1)}${['owner','director'].includes(role) ? ' · '+bridge.name() : ''}`}</div>;
 }
@@ -88,6 +93,13 @@ function AccessPanel() {
   const role = account.globalRole === 'admin' ? 'admin' : account.tournamentId === id ? account.role : '';
   if (!account.enabled || !account.token || !id || !['admin','owner','director'].includes(role)) return null;
   return <TournamentAccess key={`${id}-${account.token}-${role}`} id={id} token={account.token} role={role} refresh={async()=>{await w.ksmRefreshAccount?.();await bridge.library();bridge.refreshUi()}} />;
+}
+function TabletsPanel() {
+  const account = useSyncExternalStore(subscribe, () => snapshot);
+  const id = bridge.tournament();
+  const manage = account.globalRole === 'admin' || ['owner','director'].includes(account.role) && account.tournamentId === id;
+  if (!account.enabled || !account.token || !id || !manage || bridge.device()) return null;
+  return <CourtTablets key={id} id={id} token={account.token} courts={() => bridge.courts()} />;
 }
 function PeopleHost() {
   const account = useSyncExternalStore(subscribe, () => snapshot);
@@ -142,8 +154,8 @@ document.querySelector('header.ksm-topbar')?.before(strip);
 mountIsland(strip, <RoleStrip />);
 const management = document.createElement('div');
 document.querySelector('#setup-tournament-actions .setup-tournament-actions > div')?.append(management);
-mountIsland(management, <><Visibility /><AccessPanel /></>);
-const people = document.createElement('div');document.body.append(people);mountIsland(people,<PeopleHost />);
+mountIsland(management, <><Visibility /><AccessPanel /><TabletsPanel /></>);
+const people = document.createElement('div');document.body.append(people);mountIsland(people,<><PeopleHost /><PairTablet pair={device => bridge.pair(device)} refusal={() => bridge.pairRefusal()} /></>);
 // Explicit TV/spectator navigation and tournament renames must repaint the strip as well.
 new MutationObserver(publish).observe(document.body, { attributes: true, attributeFilter: ['class'] });
 document.getElementById('tName')?.addEventListener('input', publish);
@@ -180,11 +192,16 @@ async function initialize() {
     if (!(await sdk.isAuthenticated())) { try { await sdk.getTokenSilently({ timeoutInSeconds: 10 }); } catch (_) { /* No Auth0 session yet. */ } }
     if (await sdk.isAuthenticated()) await w.ksmRefreshAccount?.();
     await bridge.library();
-    bridge.refreshUi(); bridge.reconnect();
+    bridge.refreshUi(); bridge.reconnect(); void bridge.checkDevice();
     setInterval(() => { if (bridge.state().email) void w.ksmRefreshAccount?.().then(() => bridge.refreshUi()); }, 30000);
     window.addEventListener('online', () => { void w.ksmRefreshAccount?.().then(() => bridge.reconnect()); });
   } catch (error) {
-    if (!sdk) { bridge.update({ enabled: true, passwordFallback: false }); bridge.refreshUi(); }
+    if (!sdk) {
+      bridge.update({ enabled: true, passwordFallback: false });
+      // A paired court tablet (#68) started without internet works on its saved copy and still names its court.
+      if (localStorage.getItem('ksm.court-device.v1')) mountAccountUi();
+      bridge.refreshUi();
+    }
     message = (error as Error).message;
     const url = new URL(location.href);
     if (url.searchParams.has('state') && (url.searchParams.has('code') || url.searchParams.has('error'))) {

@@ -24,7 +24,8 @@ console.log('PASS API reads bypass even pre-existing PWA cache entries; app asse
 // app/modules/auth/auth0-access.ts (step 3d of #136): ksmCacheTournament() calls the plain ksmAccountCacheTournament().
 const source=fs.readFileSync(new URL('../app/modules/auth/auth0-access.ts',import.meta.url),'utf8');
 const entries=new Map();
-const app={ksmAccount:{enabled:true},navigator:{onLine:false},Response,JSON,
+let paired=null;  // #68: the tournament this device is a court tablet of
+const app={ksmAccount:{enabled:true},courtDeviceFor:id=>paired===id?{key:'ksmdt_x',tournamentId:id}:null,storedCourtDevice:()=>paired&&{tournamentId:paired},navigator:{onLine:false},Response,JSON,
   localStorage:{getItem:key=>entries.get(key)||null,setItem:(key,value)=>entries.set(key,value),removeItem:key=>entries.delete(key)},
   ksmAccountCacheTournament:record=>entries.set('ksm.tournament.record:'+record.tournamentId,JSON.stringify(record))};
 vm.createContext(app);
@@ -38,3 +39,9 @@ await assert.rejects(app.ksmPrivateFetch('private'),/No public offline copy/);
 app.ksmCacheTournament({tournamentId:'public',isPublic:false});
 assert.equal(entries.has('ksm.tournament.record:public'),false);
 console.log('PASS public snapshots load offline; private snapshots are never cached and publication revocation drops the copy');
+paired='tablet';
+app.ksmCacheTournament({tournamentId:'tablet',isPublic:false,payload:{name:'Tablet Cup'}});
+assert.equal((await (await app.ksmPrivateFetch('tablet')).json()).payload.name,'Tablet Cup');
+paired=null;
+await assert.rejects(app.ksmPrivateFetch('tablet'),/No public offline copy/);
+console.log('PASS a paired court tablet keeps its own private tournament for offline use, and only while it is paired');

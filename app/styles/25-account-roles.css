@@ -50,3 +50,19 @@ body.ksm-account-enabled #staffAuthButton { display: none !important; }
 .account-tournament-card [data-testid="library-delete"] { color: var(--red); }
 /* #261: tournament files are an admin tool where sign-in is on (ksmCanUseTournamentFiles()). */
 body.ksm-no-tournament-files [data-testid="setup-download-file"] { display: none !important; }
+
+/* #68: a paired court tablet. Each court has its own reserved color, always with the court's name. */
+.ksm-role-court-a { background: #dbeafe; color: #1e3a8a; }
+.ksm-role-court-b { background: #ccfbf1; color: #134e4a; }
+.ksm-role-court-c { background: #fce7f3; color: #831843; }
+/* It shows only its own court: the menu keeps just that court's TV. */
+body.ksm-court-device .minimal-nav > :not(.tv-role-access) { display: none !important; }
+body[data-court-device="A"] :is([data-testid="nav-tv-b"], [data-testid="nav-tv-c"]),
+body[data-court-device="B"] :is([data-testid="nav-tv-a"], [data-testid="nav-tv-c"]),
+body[data-court-device="C"] :is([data-testid="nav-tv-a"], [data-testid="nav-tv-b"]) { display: none !important; }
+.ksm-tablet-courts { display: flex; flex-wrap: wrap; gap: 8px; }
+.ksm-tablet-code { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; margin: 16px 0; padding: 16px; border: 1px solid var(--line); border-radius: var(--r); }
+.ksm-tablet-code output { display: block; font-size: 2.25rem; font-weight: 700; letter-spacing: .12em; font-variant-numeric: tabular-nums; }
+/* A QR code needs dark on white in every theme to be readable by a camera. */
+.ksm-tablet-code svg { width: 168px; height: 168px; background: #fff; color: #000; border-radius: 8px; }
+.ksm-pair-code { font-size: 1.75rem; letter-spacing: .2em; text-align: center; }

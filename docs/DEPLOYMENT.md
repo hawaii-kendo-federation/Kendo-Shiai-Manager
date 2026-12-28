@@ -283,6 +283,28 @@ names those events and explains that admins can still manage them. Removal is pe
 can assign a replacement owner afterwards. In tournament Sharing & access, an owner cannot remove
 the last signed-in owner, even with another owner invite pending; admins can override this rule.
 
+### Court tablets (#68)
+
+With account sign-in on, a court tablet needs no account. An admin, owner or director opens **Setup → Sharing &
+access → Court tablets**, chooses the court and shows the code. On the tablet, scan the QR code, or choose **Set up a
+court tablet** in the Library and type the 6 numbers. A code works once, for 5 minutes; a new code for the same court
+replaces it. The tablet then opens on that court's scoring screen at every address and after a reload, also without
+internet, and also when the tournament is private.
+
+| | |
+| --- | --- |
+| What the tablet's key allows | Reading that tournament, saving it, the staff live connection |
+| What the server refuses it | Delete, restore points and regenerate, visibility, access, short name, codes and the tablet list, every other tournament |
+| What only the screen enforces | "This court only": a save holds the whole tournament, so the server cannot check it yet (4.2) |
+| When it stops | At **Remove** (at once), when the tournament is deleted, or after the event: the tournament date + 36 h UTC, at least 24 h after pairing, and never within 12 h of a save |
+| Scores not sent when it stops | Kept on the tablet, and sent when it is paired with the same tournament again |
+
+The code lives in the access object (`pairing_codes`), the tablets in the tournament's own object (`courtDevices`,
+only the key's SHA-256; never in the tournament record, files or backups). The key is in the tablet's `localStorage`.
+Fifty wrong typed codes in 5 minutes, over all tournaments, stop typed codes for the rest of those minutes; the QR code
+keeps working, because its secret cannot be guessed. The QR code is drawn on the device, never by an outside service.
+A TV opened from the tablet is an ordinary TV link, so it still needs a public tournament.
+
 ### Invites and identity linking
 
 Add the person's verified sign-in email and choose a role. If the user is not known yet, KSM stores

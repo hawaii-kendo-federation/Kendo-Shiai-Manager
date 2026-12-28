@@ -107,6 +107,27 @@ const STAFF_SESSION_MAX = 50;
 function newStaffToken() {
   return STAFF_TOKEN_PREFIX + toBase64(crypto.getRandomValues(new Uint8Array(32))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
+// Court tablets (#68): with account sign-in, a director pairs a tablet with one court and the tablet gets its own
+// key (x-ksm-device-key, the live connection's device_key) instead of an account. The key reads the tournament,
+// saves it and opens the staff live connection. Everything else asks for an account, so the key cannot delete,
+// restore, share or rename the tournament or pair other tablets. A save holds the whole tournament, so the server
+// does not check yet that only this court changed (4.2). Only the key's SHA-256 is stored ('courtDevices').
+const DEVICE_KEY_PREFIX = 'ksmdt_';
+const DEVICE_MAX = 30;
+const DEVICE_HOUR_MS = 60 * 60 * 1000;
+const DEVICE_REFRESH_MS = 10 * 60 * 1000;
+interface CourtDevice { court: string; name: string; keyHash: string; createdAt: number; lastUsedAt: number; createdBy: string }
+// A tablet works until the event day is over everywhere (the day + 36 h UTC, 60 days ahead at most), at least a day
+// after pairing, and never stops within 12 h of a save, so it cannot stop during an event.
+function deviceExpiresAt(device: CourtDevice, record): number {
+  const day = Date.parse(`${record?.payload?.setup?.tDate || ''}T00:00:00Z`);
+  const eventEnd = Number.isFinite(day) ? Math.min(day + 36 * DEVICE_HOUR_MS, device.createdAt + 60 * 24 * DEVICE_HOUR_MS) : 0;
+  return Math.max(eventEnd, device.createdAt + 24 * DEVICE_HOUR_MS, device.lastUsedAt + 12 * DEVICE_HOUR_MS);
+}
+const DEVICE_REMOVED = { ok: false, status: 401, body: { error: 'This tablet is no longer connected to its court. Ask the director for a new code.', code: 'court-device-removed' } };
+function randomKey(prefix: string): string {
+  return prefix + toBase64(crypto.getRandomValues(new Uint8Array(32))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
 function denied(result) { return json(result.body, result.status, result.headers || {}); }
 function safeRole(value: string): string { return VALID_ROLES.has(value) ? value : 'spectator'; }
 function sanitizePayload(payload) {
@@ -478,11 +499,45 @@ export class TournamentState {
     }
     return { ok: false, status: 403, body: { error: 'Sign-in required' } };
   }
+  /** The paired tablets that still work, by id. */
+  async courtDevices(): Promise<Record<string, CourtDevice>> {
+    if (!auth0Enabled(this.env)) return {};
+    const devices = (await this.state.storage.get('courtDevices')) || {};
+    if (!Object.keys(devices).length) return {};
+    const record = await this.state.storage.get('record'), now = this.now();
+    return Object.fromEntries(Object.entries<CourtDevice>(devices).filter(([, device]) => deviceExpiresAt(device, record) > now));
+  }
+  /** Null without a tablet key; `used` (a save) keeps the tablet working for 12 h more. */
+  async deviceAccess(key: string, { used = false } = {}): Promise<(Access & { court?: string; deviceId?: string }) | null> {
+    if (!key || !auth0Enabled(this.env)) return null;
+    const hash = await sha256Hex(key);
+    const devices = await this.courtDevices();
+    const found = Object.entries(devices).find(([, device]) => device.keyHash === hash);
+    if (!found) return DEVICE_REMOVED;
+    const [deviceId, device] = found, now = this.now();
+    if (used && now - device.lastUsedAt >= DEVICE_REFRESH_MS) await this.state.storage.put('courtDevices', { ...devices, [deviceId]: { ...device, lastUsedAt: now } });
+    return { ok: true, role: 'court', court: device.court, deviceId };
+  }
+  async listCourtDevices() {
+    const record = await this.state.storage.get('record');
+    const connected = new Set(this.state.getWebSockets().map(socket => socket.deserializeAttachment()?.deviceId).filter(Boolean));
+    return Object.entries(await this.courtDevices()).sort((a, b) => a[1].createdAt - b[1].createdAt)
+      .map(([id, device]) => ({ id, court: device.court, name: device.name, connected: connected.has(id), createdAt: new Date(device.createdAt).toISOString(), expiresAt: new Date(deviceExpiresAt(device, record)).toISOString() }));
+  }
+  async removeCourtDevice(id: string) {
+    const devices = await this.courtDevices();
+    if (!Object.hasOwn(devices, id)) return false;
+    delete devices[id];
+    await this.state.storage.put('courtDevices', devices);
+    for (const socket of this.state.getWebSockets()) if (socket.deserializeAttachment()?.deviceId === id) try { socket.close(1000, 'Access changed'); } catch (_) {}
+    return true;
+  }
   async isPublic() { return !auth0Enabled(this.env) || (await this.state.storage.get('isPublic')) !== false; }
   async readAccess(request, token = '') {
     await this.ensureAccessMigrated();
     if (await this.isPublic()) return null;
-    const access = await this.accountAccess(request, { token });
+    const access = await this.deviceAccess(request.headers.get('x-ksm-device-key') || '') || await this.accountAccess(request, { token });
+    if (access?.status === 401 && access.body.code === 'court-device-removed') return denied(access);
     return access?.ok ? null : json({ error: 'Tournament not viewable', code: 'tournament-private', message: 'This tournament is private. Sign in with an account that can manage it.' }, 403);
   }
   async directors() { return (await this.state.storage.get('directors')) || []; }
@@ -503,7 +558,7 @@ export class TournamentState {
     const info = socket.deserializeAttachment() || {};
     if (info.role !== 'staff') return false;
     if (!auth0Enabled(this.env)) return true;
-    const allowed = await this.socketAccess(info.identity);
+    const allowed = info.deviceId ? Object.hasOwn(await this.courtDevices(), info.deviceId) : await this.socketAccess(info.identity);
     if (!allowed) try { socket.close(1000, 'Access changed'); } catch (_) {}
     return allowed;
   }
@@ -518,17 +573,18 @@ export class TournamentState {
   async broadcast(message) {
     const privateTournament = auth0Enabled(this.env) && !(await this.isPublic());
     const sockets = this.state.getWebSockets();
-    let users = {}, id;
+    let users = {}, id, devices = {};
     if (privateTournament) {
+      devices = await this.courtDevices();
       await this.ensureAccessMigrated();
       id = (await this.state.storage.get('record'))?.tournamentId;
       users = await accessCall(this.env, 'lookupMany', {subs:sockets.map(socket=>socket.deserializeAttachment()?.identity?.sub).filter(Boolean)});
     }
     const serialized = JSON.stringify(message);
     for (const socket of sockets) {
-      const identity = socket.deserializeAttachment()?.identity;
+      const { identity, deviceId } = socket.deserializeAttachment() || {};
       const user = users[identity?.sub];
-      const allowed = identity && identity.expiresAt > Date.now() && user && (isAdmin(this.env,user.email) || user.roles.includes('admin') || ['owner','director'].includes(user.tournamentRoles[id]));
+      const allowed = deviceId ? Object.hasOwn(devices, deviceId) : identity && identity.expiresAt > Date.now() && user && (isAdmin(this.env,user.email) || user.roles.includes('admin') || ['owner','director'].includes(user.tournamentRoles[id]));
       if (privateTournament && !allowed) { try { socket.close(1000, 'Access changed'); } catch (_) {} continue; }
       try { socket.send(serialized); } catch (_) { try { socket.close(1011, 'Broadcast failed'); } catch (_) {} }
     }
@@ -544,7 +600,7 @@ export class TournamentState {
     const url = new URL(request.url);
     if (url.pathname.startsWith('/internal/access/')) {
       const operation = url.pathname.slice('/internal/access/'.length);
-      if (request.method !== 'POST' || !['resolve','grant','revoke','listPeople','listTournament','removeTournament','lookup','lookupMany','peopleView','adminChange','migrateTournament','changeTournament'].includes(operation)) return json({error:'Not found'},404);
+      if (request.method !== 'POST' || !['resolve','grant','revoke','listPeople','listTournament','removeTournament','lookup','lookupMany','peopleView','adminChange','migrateTournament','changeTournament','createPairing','claimPairing'].includes(operation)) return json({error:'Not found'},404);
       this.accessStore ||= new AccessStore(this.state.storage, this.env);
       return json(this.accessStore[operation](await request.json()));
     }
@@ -561,7 +617,9 @@ export class TournamentState {
       if ((request.headers.get('Upgrade') || '').toLowerCase() !== 'websocket') return json({ error: 'WebSocket upgrade required' }, 426);
       const role = safeRole(url.searchParams.get('role') || 'spectator');
       const token = url.searchParams.get('access_token') || '';
-      let access = await this.accountAccess(request, { token });
+      const device = await this.deviceAccess(url.searchParams.get('device_key') || '');
+      if (device && !device.ok) return denied(device);
+      let access: Access | null = device || await this.accountAccess(request, { token });
       if (!(await this.isPublic()) && !access?.ok) return json({ error: 'Tournament not viewable', code: 'tournament-private', message: 'This tournament is private. Sign in with an account that can manage it.' }, 403);
       if (role === 'staff') {
         access = access || await this.staffAccess(url.searchParams.get('key') || '');
@@ -573,8 +631,9 @@ export class TournamentState {
         clientId: url.searchParams.get('clientId') || crypto.randomUUID(),
         role,
         ...(access?.identity ? { identity: access.identity } : {}),
+        ...(device ? { deviceId: device.deviceId } : {}),
         name: (url.searchParams.get('name') || '').slice(0, 80),
-        court: (url.searchParams.get('court') || '').slice(0, 8),
+        court: device?.court || (url.searchParams.get('court') || '').slice(0, 8),
         connectedAt: new Date().toISOString()
       };
       server.serializeAttachment(attachment);
@@ -614,8 +673,10 @@ export class TournamentState {
       const role = safeRole(request.headers.get('x-ksm-role') || 'director');
       const suppliedKey = request.headers.get('x-ksm-session-key') || request.headers.get('x-ksm-director-key') || '';
       if (role !== 'staff' && !(auth0Enabled(this.env) && bearerToken(request))) return json({ error: 'Write authorization required' }, 403);
-      const access = await this.writeAccess(request, { key: suppliedKey });
+      const device = await this.deviceAccess(request.headers.get('x-ksm-device-key') || '', { used: true });
+      const access = device || await this.writeAccess(request, { key: suppliedKey });
       if (!access.ok) return denied(access);
+      if (device && incoming.restorePoint) return json({ error: 'A court tablet cannot regenerate the tournament.', code: 'court-device-forbidden' }, 403);
       // Read the record only after the access check: it can call the access Durable Object, which lets
       // other requests in meanwhile (a restore or another save could commit). The revision check, the
       // `restored` carry-over and the restore point below all use this fresh read; only storage
@@ -634,7 +695,7 @@ export class TournamentState {
         schemaVersion: '1.2', tournamentId: incoming.tournamentId,
         engineVersion: incoming.engineVersion || incoming.payload?.engineVersion || 'unknown',
         revision: currentRevision + 1, createdAt: existing?.createdAt || now, updatedAt: now,
-        updatedBy: { role: access.role || role, clientId: request.headers.get('x-ksm-client-id') || '', name: (request.headers.get('x-ksm-client-name') || '').slice(0, 80), court: (request.headers.get('x-ksm-court') || '').slice(0, 8) },
+        updatedBy: { role: access.role || role, clientId: request.headers.get('x-ksm-client-id') || '', name: (request.headers.get('x-ksm-client-name') || '').slice(0, 80), court: device?.court || (request.headers.get('x-ksm-court') || '').slice(0, 8) },
         // #129: the last Undo regenerate stays named in every later record, so a device whose
         // unsaved work predates it can tell (app: performCloudSave's 409) and does not replay it.
         ...(existing?.restored ? { restored: existing.restored } : {}),
@@ -828,6 +889,43 @@ export class TournamentState {
       if (privateDenied) return privateDenied;
       const access = await this.accountAccess(request);
       return json({ isPublic: await this.isPublic(), canManage: !!access?.ok });
+    }
+    // #68: the director's list of court tablets, a code for a new one, and Remove.
+    if (url.pathname === '/court-devices' && ['GET','POST','DELETE'].includes(request.method)) {
+      if (!auth0Enabled(this.env)) return json({ error: 'Auth0 disabled' }, 404);
+      const access = await this.accountAccess(request);
+      if (!access?.ok) return denied(access);
+      const record = await this.state.storage.get('record');
+      if (!record) return json({ error: 'Tournament not found' }, 404);
+      if (request.method === 'GET') return json({ devices: await this.listCourtDevices() });
+      const body = await request.json().catch(() => ({}));
+      if (request.method === 'DELETE') {
+        const removed = await this.removeCourtDevice(String(body?.id || ''));
+        return json({ devices: await this.listCourtDevices(), removed });
+      }
+      if (!isCourt(body?.court)) return json({ error: 'Choose a court' }, 400);
+      if (Object.keys(await this.courtDevices()).length >= DEVICE_MAX) return json({ error: 'Too many court tablets. Remove one first.' }, 409);
+      const secret = randomKey('');
+      const pairing = await accessCall(this.env, 'createPairing', { id: record.tournamentId, court: body.court, secret: await sha256Hex(secret), by: access.userId || '', now: this.now() });
+      if (!pairing.ok) return json({ error: pairing.error }, pairing.status);
+      return json({ court: body.court, code: pairing.code, secret, expiresAt: new Date(pairing.expiresAt).toISOString() });
+    }
+    // The tablet itself: is it still paired, and "stop using this tablet".
+    if (url.pathname === '/court-device' && ['GET','DELETE'].includes(request.method)) {
+      const device = await this.deviceAccess(request.headers.get('x-ksm-device-key') || '');
+      if (!device?.ok) return denied(device || DEVICE_REMOVED);
+      if (request.method === 'DELETE') { await this.removeCourtDevice(device.deviceId!); return json({ ok: true }); }
+      return json({ court: device.court, expiresAt: (await this.listCourtDevices()).find(row => row.id === device.deviceId)?.expiresAt });
+    }
+    // Only the Worker's claim route calls this, after the access store has used the code up.
+    if (url.pathname === '/internal/court-device' && request.method === 'POST') {
+      const body = await request.json();
+      const record = await this.state.storage.get('record');
+      if (!record || !auth0Enabled(this.env)) return json({ error: 'Tournament not found' }, 404);
+      const key = randomKey(DEVICE_KEY_PREFIX), id = crypto.randomUUID(), now = this.now(), keyHash = await sha256Hex(key);
+      const device: CourtDevice = { court: body.court, name: String(body.name || '').trim().slice(0, 40) || 'Tablet', keyHash, createdAt: now, lastUsedAt: now, createdBy: body.by || '' };
+      await this.state.storage.put('courtDevices', { ...(await this.courtDevices()), [id]: device });
+      return json({ key, id, tournamentId: record.tournamentId, court: device.court, name: device.name, expiresAt: new Date(deviceExpiresAt(device, record)).toISOString() });
     }
     if (url.pathname === '/visibility' && ['GET', 'PUT'].includes(request.method)) {
       if (!auth0Enabled(this.env)) return json({ error: 'Auth0 disabled' }, 404);
@@ -1033,6 +1131,17 @@ export default {
       try { const identity = await identityVerifier(env)(bearerToken(request)); const {role, roles} = await resolveAccess(env, identity); return json({ email: identity.email, role, roles }); }
       catch (_) { return json({ error: 'Sign-in required' }, 401); }
     }
+    // #68: a tablet turns a director's code (or its QR code's secret) into its own key.
+    if (url.pathname === '/api/court-devices/claim' && request.method === 'POST') {
+      if (!auth0Enabled(env)) return json({ error: 'Auth0 disabled' }, 404);
+      const body = await request.json().catch(() => ({})) as any;
+      const code = String(body?.code || '').replace(/\D/g, ''), secret = typeof body?.secret === 'string' ? body.secret.slice(0, 100) : '';
+      if (!secret && code.length !== 6) return json({ error: 'Enter the 6 numbers the director shows.', code: 'pairing-invalid' }, 400);
+      const claim = await accessCall(env, 'claimPairing', { code, secret: secret ? await sha256Hex(secret) : '', now: Date.now() });
+      if (!claim.ok) return json({ error: claim.error, code: claim.code }, claim.status);
+      const stub = env.TOURNAMENTS.get(env.TOURNAMENTS.idFromName(claim.tournamentId));
+      return stub.fetch(new Request('https://durable-object/internal/court-device', { method: 'POST', body: JSON.stringify({ court: claim.court, by: claim.by, name: body?.name }) }));
+    }
     if (url.pathname === '/api/health') return json({ ok: true, service: 'ksm-cloud', version: APP_VERSION, realtime: true, roles: ['spectator', 'staff'], offlineOutbox: true });
 
     const libraryStub = () => env.TOURNAMENTS.get(env.TOURNAMENTS.idFromName('__ksm_library__'));
@@ -1182,11 +1291,11 @@ export default {
       return withSlug(response, id);
     }
 
-    const route = url.pathname.match(/^\/api\/tournaments\/([0-9a-f-]+)(?:\/(live|status|auth|slug|access|directors|visibility|restore-point|checkpoints))?$/i);
+    const route = url.pathname.match(/^\/api\/tournaments\/([0-9a-f-]+)(?:\/(live|status|auth|slug|access|directors|visibility|restore-point|checkpoints|court-devices|court-device))?$/i);
     if (route) {
       const [, id, action] = route;
       const stub = env.TOURNAMENTS.get(env.TOURNAMENTS.idFromName(id));
-      if (action === 'access' || action === 'directors' || action === 'visibility') return stub.fetch(new Request(`https://durable-object/${action}`, { method: request.method, headers: request.headers, ...(request.body ? { body: request.body } : {}) }));
+      if (['access','directors','visibility','court-devices','court-device'].includes(action)) return stub.fetch(new Request(`https://durable-object/${action}`, { method: request.method, headers: request.headers, ...(request.body ? { body: request.body } : {}) }));
       if (action === 'live') {
         const target = new URL('https://durable-object/live'); target.search = url.search;
         return stub.fetch(new Request(target, { method: 'GET', headers: request.headers }));

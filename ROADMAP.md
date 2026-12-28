@@ -29,6 +29,7 @@ Release 4.1.0 before the spring tournament.
 
 ## Done
 
+- [x] #68 Court tablets paired with a director's code: no account, one court, Remove
 - [x] #345 A team's name corrected after the draw reaches its matches and results
 - [x] #344 No duplicate matches when a division is drawn again while another tablet scores the old draw
 - [x] #15 Store, commands, names corrected after the draw, TypeScript outside the tests

@@ -1,6 +1,8 @@
 // Navigation (step 4a of #136): the screens, the nav menus and the registration tabs. `show()` is one final function:
 // before, app/js declared it (01-state-and-setup.js) and 24- and 27- reassigned it at load to add the active nav item
 // and the Results redraw, in that order; the order of the calls below is the same.
+import {courtDeviceKeeps} from './auth/court-device.ts';
+import {openCourt} from './court/court-match-order.ts';
 import './app-state.ts';
 import {deviceSlice,dispatch} from '../store/index.ts';
 import {renderAll} from './court/court-context-and-pool-editing.ts';
@@ -38,6 +40,7 @@ export function toggleNavMenu(id?,event?){
 export function navigateTo(id?){
   // #193: Live Scores is merged into the Overview; the old 'public' screen is only reached through this alias.
   if(id==='public')id='director';
+  if(courtDeviceKeeps(id)){show(id);return}
   if(isSpectatorSession()&&!['score','public','results','director'].includes(id)){navigateTo('public');return}
   closeNavMenus();
   show(id);
@@ -52,7 +55,7 @@ export function chooseLiveCourt(court?){
   followLiveCourt(court);
 }
 export function openRegistrationTab(mode?){
-  if(isSpectatorSession())return;
+  if(isSpectatorSession()||courtDeviceKeeps('registration'))return;
   closeNavMenus();
   show('registration');
   regTab(mode||'individual');
@@ -86,6 +89,8 @@ function setActiveNavForView(viewId?){
 }
 
 export function show(id?){
+  // A court tablet (#68) shows only its own court's scoring screen.
+  const court=courtDeviceKeeps(id);if(court){closeNavMenus();stopDirectorRefresh();openCourt(court);return}
   document.querySelectorAll('.view').forEach(v=>v.classList.add('hidden'));document.getElementById(id).classList.remove('hidden');renderAll();if(id==='print')previewAllDivisionSheets();ksmRecordScreenPath(id);
   // Was 24-court-queue-and-context.js: the active nav item.
   setActiveNavForView(id);
