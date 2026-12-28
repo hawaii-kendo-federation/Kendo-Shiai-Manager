@@ -89,9 +89,9 @@ def main():
             for item in ('nav-setup', 'nav-registration', 'nav-courts', 'nav-overview', 'nav-results'):
                 assert not page.get_by_test_id(item).is_visible(), item
             for view in ('setup', 'director', 'results', 'registration', 'print'):
-                page.evaluate('v=>navigateTo(v)', view)
+                page.evaluate('v=>KSMTest.app.navigateTo(v)', view)
                 assert tablet.visible_view() == ['score'], (view, tablet.visible_view())
-            page.evaluate("chooseCourt('B')")
+            page.evaluate("KSMTest.app.chooseCourt('B')")
             assert page.evaluate("KSMTest.app.state.currentCourt") == 'A'
             for path in (f'/t/{tid}/court/b', f'/t/{tid}/setup', f'/t/{tid}/overview', '/'):
                 page.goto(base + path, wait_until='domcontentloaded')
